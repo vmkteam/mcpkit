@@ -111,6 +111,7 @@ func TestMiddleware(t *testing.T) {
 	t.Parallel()
 	store := NewStore([]Key{
 		{UserID: "alice", KeyHash: hashOf("good-token")},
+		{UserID: "bob", KeyHash: hashOf("old-token"), ExpiresAt: time.Now().Add(-time.Hour)},
 	})
 
 	probe := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -160,6 +161,21 @@ func TestMiddleware(t *testing.T) {
 		rec := httptest.NewRecorder()
 		mw.ServeHTTP(rec, req)
 		assert.Equal(t, http.StatusUnauthorized, rec.Code)
+		assert.Equal(t, `Bearer realm="`+DefaultRealm+`", error="invalid_token"`, rec.Header().Get("WWW-Authenticate"))
+	})
+
+	// The same three forms as the OIDC middleware: a client that holds a key
+	// which has run out learns it from the header, not only from the body.
+	t.Run("expired key rejected", func(t *testing.T) {
+		t.Parallel()
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(""))
+		req.Header.Set("Authorization", "Bearer old-token")
+		rec := httptest.NewRecorder()
+		mw.ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusUnauthorized, rec.Code)
+		assert.Equal(t, `Bearer realm="`+DefaultRealm+`", error="invalid_token", error_description="token expired"`,
+			rec.Header().Get("WWW-Authenticate"))
+		assert.Equal(t, "token expired\n", rec.Body.String())
 	})
 
 	// The realm is what a human sees in the browser prompt, so a service names
