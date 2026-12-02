@@ -108,6 +108,11 @@ func TestMiddleware_Expired(t *testing.T) {
 	mw.ServeHTTP(rec, req)
 
 	require.Equal(t, http.StatusUnauthorized, rec.Code)
+	// A client reads why it was refused from the header, not from the body:
+	// without the description an expired token is refused the same way as a
+	// forged one, and the client cannot tell "refresh" from "give up".
+	assert.Equal(t, `Bearer realm="`+fi.URL+`", error="invalid_token", error_description="token expired"`,
+		rec.Header().Get("WWW-Authenticate"))
 	assert.Greater(t, counterValue(t, resultExpired), before, "expired counter not incremented")
 }
 
@@ -129,6 +134,7 @@ func TestMiddleware_Forbidden(t *testing.T) {
 
 	require.Equal(t, http.StatusForbidden, rec.Code)
 	assert.False(t, inner.called, "inner must not run on forbidden")
+	assert.Equal(t, `Bearer realm="`+fi.URL+`", error="invalid_token"`, rec.Header().Get("WWW-Authenticate"))
 	assert.Greater(t, counterValue(t, resultForbidden), before, "forbidden counter not incremented")
 }
 
@@ -143,6 +149,9 @@ func TestMiddleware_Invalid(t *testing.T) {
 	mw.ServeHTTP(rec, req)
 
 	require.Equal(t, http.StatusUnauthorized, rec.Code)
+	assert.Equal(t, `Bearer realm="`+fi.URL+`", error="invalid_token"`, rec.Header().Get("WWW-Authenticate"))
+	assert.NotContains(t, rec.Header().Get("WWW-Authenticate"), "error_description",
+		"a token that did not verify must not read as one to refresh")
 	assert.Greater(t, counterValue(t, resultInvalid), before, "invalid counter not incremented")
 }
 
@@ -166,6 +175,16 @@ func TestMiddleware_ResourceMetadataHeader(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer not.a.jwt")
 	mw.ServeHTTP(rec, req)
 	assert.Equal(t, `Bearer resource_metadata="`+prm+`", error="invalid_token"`, rec.Header().Get("WWW-Authenticate"))
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/mcp", nil)
+	req.Header.Set("Authorization", "Bearer "+fi.SignToken(t, map[string]any{
+		"sub": "alice", "azp": testClientID,
+		"exp": time.Now().Add(-time.Minute).Unix(),
+	}))
+	mw.ServeHTTP(rec, req)
+	assert.Equal(t, `Bearer resource_metadata="`+prm+`", error="invalid_token", error_description="token expired"`,
+		rec.Header().Get("WWW-Authenticate"))
 }
 
 // The body of a failed authentication used to be err.Error(): the roles and
@@ -194,6 +213,9 @@ func TestMiddleware_ErrorBodyLeaksNothing(t *testing.T) {
 		assert.NotContains(t, body, "secret-internal-role")
 		assert.NotContains(t, body, "secret-internal-group")
 		assert.Contains(t, body, "insufficient permissions")
+		header := rec.Header().Get("WWW-Authenticate")
+		assert.NotContains(t, header, "secret-internal-role")
+		assert.NotContains(t, header, "secret-internal-group")
 	})
 
 	t.Run("wrong audience does not name the audience", func(t *testing.T) {
@@ -214,6 +236,7 @@ func TestMiddleware_ErrorBodyLeaksNothing(t *testing.T) {
 		require.Equal(t, http.StatusUnauthorized, rec.Code)
 		assert.NotContains(t, rec.Body.String(), secretAudience)
 		assert.Contains(t, rec.Body.String(), "invalid token")
+		assert.NotContains(t, rec.Header().Get("WWW-Authenticate"), secretAudience)
 	})
 }
 
